@@ -5,7 +5,7 @@ Scrapes all pages of floorsheet data from https://www.merolagani.com/Floorsheet.
 and saves the results to a CSV file.
 
 Requirements:
-    pip install requests beautifulsoup4 lxml
+    pip install requests beautifulsoup4
 
 Usage:
     python merolagani_floorsheet_scraper.py
@@ -113,12 +113,14 @@ def scrape():
     print(f"[{datetime.now():%H:%M:%S}] Fetching page 1 …")
     resp = session.get(URL, timeout=30)
     resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = BeautifulSoup(resp.text, "html.parser")
 
     total_pages = get_total_pages(soup)
     if MAX_PAGES:
         total_pages = min(total_pages, MAX_PAGES)
     print(f"  → Total pages to scrape: {total_pages}")
+
+    soup = BeautifulSoup(resp.text, "html.parser")
 
     all_rows = parse_table(soup)
     print(f"  → Page 1: {len(all_rows)} records")
@@ -151,7 +153,7 @@ def scrape():
             try:
                 resp = session.post(URL, data=payload, timeout=30)
                 resp.raise_for_status()
-                soup = BeautifulSoup(resp.text, "lxml")
+                soup = BeautifulSoup(resp.text, "html.parser")
                 rows = parse_table(soup)
 
                 if not rows:
@@ -161,7 +163,7 @@ def scrape():
                     payload["ctl00$ContentPlaceHolder1$AspNetPager1"] = str(page)
                     resp = session.post(URL, data=payload, timeout=30)
                     resp.raise_for_status()
-                    soup = BeautifulSoup(resp.text, "lxml")
+                    soup = BeautifulSoup(resp.text, "html.parser")
                     rows = parse_table(soup)
 
                 print(f"{len(rows)} records")
