@@ -109,9 +109,23 @@ def get_total_pages(soup):
 def scrape():
     session = requests.Session()
     session.headers.update(HEADERS)
+    
+    # Add retry strategy
+    from requests.adapters import HTTPAdapter
+    from urllib3.util.retry import Retry
+    
+    retry_strategy = Retry(
+        total=3,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET", "POST"]
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
 
     print(f"[{datetime.now():%H:%M:%S}] Fetching page 1 …")
-    resp = session.get(URL, timeout=30)
+    resp = session.get(URL, timeout=60)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -151,7 +165,7 @@ def scrape():
             # Some pages use lbtnSearchFloorsheet as the target instead
             # Try the pager target first; fall back to the search button approach
             try:
-                resp = session.post(URL, data=payload, timeout=30)
+                resp = session.post(URL, data=payload, timeout=60)
                 resp.raise_for_status()
                 soup = BeautifulSoup(resp.text, "html.parser")
                 rows = parse_table(soup)
@@ -161,7 +175,7 @@ def scrape():
                     payload["__EVENTTARGET"] = "ctl00$ContentPlaceHolder1$lbtnSearchFloorsheet"
                     payload["__EVENTARGUMENT"] = ""
                     payload["ctl00$ContentPlaceHolder1$AspNetPager1"] = str(page)
-                    resp = session.post(URL, data=payload, timeout=30)
+                    resp = session.post(URL, data=payload, timeout=60)
                     resp.raise_for_status()
                     soup = BeautifulSoup(resp.text, "html.parser")
                     rows = parse_table(soup)
