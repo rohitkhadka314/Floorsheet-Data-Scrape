@@ -30,7 +30,7 @@ jobs:
                 git config --global user.name 'github-actions'
                 git config --global user.email 'github-actions@github.com'
                 git add .
-                git commit -m "Update scraped floorsheet data - $(date)"
+                git commit -m "Update scraped  floorsheet data - $(date)"
                 git push https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }} main
               env:
                 GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
