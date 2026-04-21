@@ -2,7 +2,7 @@ name: Scrape Floorsheet Data
 
 on: 
     schedule:
-        - cron: '0 18 * * 2-6'  # 6 PM UTC, Tuesday-Saturday
+        - cron: '0 9 * * 2-6 '   # Runs every day at 9:00 AM
     workflow_dispatch:  # Allows manual triggering of the workflow
 jobs:
     scrape: 
@@ -30,6 +30,8 @@ jobs:
                 git config --global user.name 'github-actions'
                 git config --global user.email 'github-actions@github.com'
                 git add .
-                git commit -m "Update scraped floorsheet data - $(date)"
-                git push origin main
+                git commit -m "Update scraped  floorsheet data - $(date)"
+                git push https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }} main
+              env:
+                GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 
