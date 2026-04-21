@@ -2,7 +2,7 @@ name: Scrape Floorsheet Data
 
 on: 
     schedule:
-        - cron: '0 18 * * 2-6'   # Runs at 6:00 PM (18:00 UTC) Tuesday to Saturday
+        - cron: '0 17 * * 2-6'   # Runs at 6:00 PM (18:00 UTC) Tuesday to Saturday
     workflow_dispatch:  # Allows manual triggering of the workflow
 jobs:
     scrape: 
