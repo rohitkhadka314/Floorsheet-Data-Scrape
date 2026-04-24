@@ -165,7 +165,7 @@ def scrape():
             # Some pages use lbtnSearchFloorsheet as the target instead
             # Try the pager target first; fall back to the search button approach
             try:
-                resp = session.post(URL, data=payload, timeout=60)
+                resp = session.post(URL, data=payload, timeout=30)
                 resp.raise_for_status()
                 soup = BeautifulSoup(resp.text, "html.parser")
                 rows = parse_table(soup)
@@ -175,7 +175,7 @@ def scrape():
                     payload["__EVENTTARGET"] = "ctl00$ContentPlaceHolder1$lbtnSearchFloorsheet"
                     payload["__EVENTARGUMENT"] = ""
                     payload["ctl00$ContentPlaceHolder1$AspNetPager1"] = str(page)
-                    resp = session.post(URL, data=payload, timeout=60)
+                    resp = session.post(URL, data=payload, timeout=30)
                     resp.raise_for_status()
                     soup = BeautifulSoup(resp.text, "html.parser")
                     rows = parse_table(soup)
