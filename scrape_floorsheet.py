@@ -1,19 +1,15 @@
 """
-Merolagani Floorsheet Scraper
-==============================
-Scrapes all pages of floorsheet data from https://www.merolagani.com/Floorsheet.aspx
-and saves the results to a CSV file.
+Merolagani Floorsheet Scraper  (fixed v3)
+==========================================
+Pagination mechanism: the site uses a custom PagerControl with a hidden
+submit button (btnPaging). To go to page N, set hdnCurrentPage=N and
+include btnPaging in the POST body — do NOT use __doPostBack or __EVENTTARGET.
 
 Requirements:
     pip install requests beautifulsoup4
 
 Usage:
     python merolagani_floorsheet_scraper.py
-
-Optional arguments (edit the CONFIG section below):
-    - OUTPUT_FILE   : name of the CSV output file
-    - DELAY_SECONDS : polite delay between requests (default 1.5s)
-    - MAX_PAGES     : set to None to scrape all pages, or a number to limit
 """
 
 import csv
@@ -24,13 +20,15 @@ from datetime import datetime
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 # ── CONFIG ─────────────────────────────────────────────────────────────────────
-URL = "https://www.merolagani.com/Floorsheet.aspx"
-today = datetime.now()
-OUTPUT_FILE = f"floorsheet_data_{today.strftime('%Y-%m-%d_%H-%M-%S')}.csv"
-DELAY_SECONDS = 1.5      # be polite; increase if you get rate-limited
-MAX_PAGES = None          # None = all pages; set e.g. 5 to test first 5 pages
+URL           = "https://www.merolagani.com/Floorsheet.aspx"
+today         = datetime.now()
+OUTPUT_FILE   = f"floorsheet_data_{today.strftime('%Y-%m-%d_%H-%M-%S')}.csv"
+DELAY_SECONDS = 1.5   # be polite; increase if you get rate-limited
+MAX_PAGES     = None  # None = all pages; set e.g. 5 to test first 5 pages
 # ───────────────────────────────────────────────────────────────────────────────
 
 HEADERS = {
@@ -39,37 +37,80 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Referer": URL,
+    "Referer":         URL,
     "Accept-Language": "en-US,en;q=0.9",
+    "Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Encoding": "gzip, deflate, br",
+    "Connection":      "keep-alive",
+    "Cache-Control":   "no-cache",
 }
 
 CSV_COLUMNS = [
     "serial_no", "transaction_no", "symbol",
-    "buyer", "seller", "quantity", "rate", "amount"
+    "buyer", "seller", "quantity", "rate", "amount",
 ]
 
 
-def get_aspnet_fields(soup):
-    """Extract hidden ASP.NET form fields needed for postback."""
-    fields = {}
-    for name in ("__VIEWSTATE", "__VIEWSTATEGENERATOR", "__EVENTVALIDATION",
-                 "__VIEWSTATEENCRYPTED"):
-        tag = soup.find("input", {"name": name})
-        if tag:
-            fields[name] = tag.get("value", "")
-    return fields
+def make_session() -> requests.Session:
+    session = requests.Session()
+    session.headers.update(HEADERS)
+    retry = Retry(
+        total=4,
+        backoff_factor=2,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET", "POST"],
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("http://",  adapter)
+    session.mount("https://", adapter)
+    return session
 
 
-def parse_table(soup):
-    """Parse the floorsheet table rows into a list of dicts."""
+def get_all_hidden_fields(soup: BeautifulSoup) -> dict:
+    """Return every hidden input on the page as name→value."""
+    return {
+        inp["name"]: inp.get("value", "") or ""
+        for inp in soup.find_all("input", type="hidden")
+        if inp.get("name")
+    }
+
+
+def build_page_payload(soup: BeautifulSoup, page: int) -> dict:
+    """
+    Replicate what changePageIndex(page, hdnID, btnID) does in JS:
+      1. Set hdnCurrentPage = page  (for BOTH PagerControl1 and PagerControl2)
+      2. Submit via btnPaging        (include it in the POST with an empty value)
+
+    __EVENTTARGET and __EVENTARGUMENT are left blank — this is a direct
+    button submit, not a __doPostBack call.
+    """
+    payload = get_all_hidden_fields(soup)
+
+    # Set the target page on both pager controls
+    payload["ctl00$ContentPlaceHolder1$PagerControl1$hdnCurrentPage"] = str(page)
+    payload["ctl00$ContentPlaceHolder1$PagerControl2$hdnCurrentPage"] = str(page)
+
+    # Simulate clicking the hidden submit button (btnPaging)
+    # Including the button name with an empty value is how browsers signal
+    # which submit button was pressed.
+    payload["ctl00$ContentPlaceHolder1$PagerControl1$btnPaging"] = ""
+
+    # Clear the doPostBack targets so the server doesn't misroute the event
+    payload["__EVENTTARGET"]   = ""
+    payload["__EVENTARGUMENT"] = ""
+
+    return payload
+
+
+def parse_table(soup: BeautifulSoup) -> list[dict]:
+    """Parse floorsheet table rows into a list of dicts."""
     rows = []
-    table = soup.find("table", {"class": re.compile(r"table", re.I)})
-    if not table:
-        # fallback: any table with the expected header
-        for t in soup.find_all("table"):
-            if t.find("th") and "Transact" in t.get_text():
-                table = t
-                break
+    table = None
+    for t in soup.find_all("table"):
+        headers = [th.get_text(strip=True) for th in t.find_all("th")]
+        if "Transact. No." in headers or "Symbol" in headers:
+            table = t
+            break
     if not table:
         return rows
 
@@ -90,40 +131,16 @@ def parse_table(soup):
     return rows
 
 
-def get_total_pages(soup):
-    """Try to read total page count from the page text."""
-    text = soup.get_text()
-    m = re.search(r"Total pages[:\s]+(\d+)", text, re.IGNORECASE)
-    if m:
-        return int(m.group(1))
-    # fallback: count page-number links
-    links = soup.find_all("a", href=re.compile(r"void\(0\)"))
-    nums = []
-    for a in links:
-        t = a.get_text(strip=True)
-        if t.isdigit():
-            nums.append(int(t))
-    return max(nums) if nums else 1
+def get_total_pages(soup: BeautifulSoup) -> int:
+    """Read 'Total pages: N' from the PagerControl span."""
+    m = re.search(r"Total\s+pages:\s*(\d+)", soup.get_text(), re.IGNORECASE)
+    return int(m.group(1)) if m else 1
 
 
 def scrape():
-    session = requests.Session()
-    session.headers.update(HEADERS)
-    
-    # Add retry strategy
-    from requests.adapters import HTTPAdapter
-    from urllib3.util.retry import Retry
-    
-    retry_strategy = Retry(
-        total=3,
-        backoff_factor=2,
-        status_forcelist=[429, 500, 502, 503, 504],
-        allowed_methods=["GET", "POST"]
-    )
-    adapter = HTTPAdapter(max_retries=retry_strategy)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
+    session = make_session()
 
+    # ── Page 1 via GET ──────────────────────────────────────────────────────
     print(f"[{datetime.now():%H:%M:%S}] Fetching page 1 …")
     resp = session.get(URL, timeout=60)
     resp.raise_for_status()
@@ -134,58 +151,52 @@ def scrape():
         total_pages = min(total_pages, MAX_PAGES)
     print(f"  → Total pages to scrape: {total_pages}")
 
-    soup = BeautifulSoup(resp.text, "html.parser")
+    page1_rows = parse_table(soup)
+    print(f"  → Page 1: {len(page1_rows)} records")
 
-    all_rows = parse_table(soup)
-    print(f"  → Page 1: {len(all_rows)} records")
+    if not page1_rows:
+        print("ERROR: Could not parse page 1 — check the site is accessible.")
+        return []
+
+    all_rows = list(page1_rows)
 
     with open(OUTPUT_FILE, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
         writer.writeheader()
-        writer.writerows(all_rows)
+        writer.writerows(page1_rows)
 
         for page in range(2, total_pages + 1):
             time.sleep(DELAY_SECONDS)
-            print(f"[{datetime.now():%H:%M:%S}] Fetching page {page}/{total_pages} …",
-                  end=" ", flush=True)
+            print(
+                f"[{datetime.now():%H:%M:%S}] Fetching page {page}/{total_pages} …",
+                end=" ", flush=True,
+            )
 
-            # Re-fetch the latest hidden fields (viewstate rotates each request)
-            asp = get_aspnet_fields(soup)
-            payload = {
-                "__EVENTTARGET":         "ctl00$ContentPlaceHolder1$AspNetPager1",
-                "__EVENTARGUMENT":       str(page),
-                "__LASTFOCUS":           "",
-                "__VIEWSTATE":           asp.get("__VIEWSTATE", ""),
-                "__VIEWSTATEGENERATOR":  asp.get("__VIEWSTATEGENERATOR", ""),
-                "__EVENTVALIDATION":     asp.get("__EVENTVALIDATION", ""),
-            }
-            if asp.get("__VIEWSTATEENCRYPTED"):
-                payload["__VIEWSTATEENCRYPTED"] = asp["__VIEWSTATEENCRYPTED"]
-
-            # Some pages use lbtnSearchFloorsheet as the target instead
-            # Try the pager target first; fall back to the search button approach
             try:
-                resp = session.post(URL, data=payload, timeout=30)
+                payload = build_page_payload(soup, page)
+                resp = session.post(URL, data=payload, timeout=45)
                 resp.raise_for_status()
-                soup = BeautifulSoup(resp.text, "html.parser")
-                rows = parse_table(soup)
+                new_soup = BeautifulSoup(resp.text, "html.parser")
+                rows = parse_table(new_soup)
 
                 if not rows:
-                    # Retry with alternate event target
-                    payload["__EVENTTARGET"] = "ctl00$ContentPlaceHolder1$lbtnSearchFloorsheet"
-                    payload["__EVENTARGUMENT"] = ""
-                    payload["ctl00$ContentPlaceHolder1$AspNetPager1"] = str(page)
-                    resp = session.post(URL, data=payload, timeout=30)
-                    resp.raise_for_status()
-                    soup = BeautifulSoup(resp.text, "html.parser")
-                    rows = parse_table(soup)
+                    print(f"WARNING: no rows returned — skipping page {page}")
+                    continue
 
-                print(f"{len(rows)} records")
+                # Duplicate-page guard
+                if rows[0]["serial_no"] == page1_rows[0]["serial_no"] and page > 2:
+                    print(f"⚠  Duplicate of page 1 detected — stopping early.")
+                    break
+
+                # Update soup so next iteration gets fresh __VIEWSTATE
+                soup = new_soup
+
+                print(f"{len(rows)} records  (first serial: {rows[0]['serial_no']})")
                 writer.writerows(rows)
                 all_rows.extend(rows)
 
-            except requests.RequestException as e:
-                print(f"ERROR: {e}  — skipping page {page}")
+            except requests.RequestException as exc:
+                print(f"ERROR: {exc} — skipping page {page}")
                 continue
 
     print(f"\n✅  Done! {len(all_rows)} total records saved to '{OUTPUT_FILE}'")
